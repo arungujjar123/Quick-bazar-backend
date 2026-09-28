@@ -116,35 +116,48 @@ const buildPersonalizationContext = async (userId) => {
   }
 };
 
-/**
- * Call the Groq LLM
- */
 const callLLM = async (messages, temperature = 0.3) => {
-  try {
-    const response = await axios.post(
-      GROQ_API_URL,
-      {
-        model: process.env.GROQ_MODEL || "llama-3.3-70b-versatile",
-        messages,
-        temperature,
-        max_tokens: 800,
-      },
-      {
-        headers: {
-          Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-      },
-    );
+  const primaryModel = process.env.GROQ_MODEL || "qwen/qwen3.8-27b";
+  // Only use models that actually exist on Groq (as of 2026)
+  const fallbackModels = [primaryModel, "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"];
+  // remove duplicates while preserving order
+  const modelQueue = [...new Set(fallbackModels)];
 
-    return (
-      response.data?.choices?.[0]?.message?.content?.trim() ||
-      "Sorry, I could not generate a response."
-    );
-  } catch (error) {
-    console.error("LLM Call Error:", error.response?.status, error.response?.data || error.message);
-    return "I am currently offline for maintenance or configuration. Please check the API key!";
+  for (const model of modelQueue) {
+    try {
+      const response = await axios.post(
+        GROQ_API_URL,
+        {
+          model,
+          messages,
+          temperature,
+          max_tokens: 800,
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          timeout: 15000,
+        }
+      );
+
+      const content = response.data?.choices?.[0]?.message?.content?.trim();
+      if (content) return content;
+    } catch (error) {
+      const status = error.response?.status;
+      console.error(`LLM Call Error with model ${model}:`, status, error.response?.data || error.message);
+
+      // If it's an auth error (invalid API key), don't try other models — they'll all fail
+      if (status === 401 || status === 403) {
+        console.error("GROQ API key is invalid or expired. Please update GROQ_API_KEY in .env");
+        break;
+      }
+    }
   }
+
+  // Return null so the caller can handle it with a user-friendly message
+  return null;
 };
 
 // ============ ROUTES ============
@@ -271,6 +284,16 @@ router.post("/chat", async (req, res) => {
       score: r.score,
     }));
 
+    // If LLM is unavailable, return a friendly error immediately
+    if (!reply) {
+      return res.json({
+        reply: "I'm having a little trouble connecting to my brain right now 🧠💤 Please try again in a moment!",
+        sources: [],
+        toolResult: null,
+        personalized: false,
+      });
+    }
+
     // Check if the LLM wants to call a tool
     const toolCall = parseToolCall(reply);
     if (toolCall) {
@@ -304,6 +327,11 @@ router.post("/chat", async (req, res) => {
       });
 
       reply = await callLLM(messages);
+
+      // If second LLM call also fails, use tool result message directly
+      if (!reply) {
+        reply = toolResult.message || "Here are the results I found for you! 👆";
+      }
 
       // Remove the TOOL_CALL line from the response if it leaked
       reply = reply

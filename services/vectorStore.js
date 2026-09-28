@@ -42,6 +42,30 @@ class VectorStore {
   }
 
   /**
+   * Batch Generate Embeddings
+   */
+  async getEmbeddingsBatch(texts, isQuery = false) {
+    if (!texts || texts.length === 0) return [];
+    try {
+      const batchSize = 50;
+      const allEmbeddings = [];
+      for (let i = 0; i < texts.length; i += batchSize) {
+        const chunk = texts.slice(i, i + batchSize);
+        const response = await pc.inference.embed({
+          model: 'multilingual-e5-large',
+          inputs: chunk,
+          parameters: { inputType: isQuery ? 'query' : 'passage' }
+        });
+        allEmbeddings.push(...response.data.map(d => d.values));
+      }
+      return allEmbeddings;
+    } catch (error) {
+      console.error("❌ Pinecone Batch Embedding Error:", error.message || error);
+      throw error;
+    }
+  }
+
+  /**
    * Rebuild/Sync Pinecone index from MongoDB documents
    */
   async build() {
@@ -53,9 +77,9 @@ class VectorStore {
         SupportDoc.find(),
       ]);
 
-      const vectorsToUpsert = [];
+      const items = [];
 
-      // 1. Process Products into Embeddings
+      // 1. Process Products
       for (const product of products) {
         const textParts = [
           product.name || "",
@@ -71,11 +95,9 @@ class VectorStore {
         }
 
         const text = textParts.join(" ");
-        const values = await this.getEmbedding(text, false);
-
-        vectorsToUpsert.push({
+        items.push({
           id: product._id.toString(),
-          values,
+          text,
           metadata: {
             id: product._id.toString(),
             type: "product",
@@ -91,14 +113,12 @@ class VectorStore {
         });
       }
 
-      // 2. Process Support Documents into Embeddings
+      // 2. Process Support Documents
       for (const doc of supportDocs) {
         const text = `${doc.title || ""} ${doc.content || ""}`;
-        const values = await this.getEmbedding(text, false);
-
-        vectorsToUpsert.push({
+        items.push({
           id: doc._id.toString(),
-          values,
+          text,
           metadata: {
             id: doc._id.toString(),
             type: doc.type || "doc",
@@ -108,18 +128,27 @@ class VectorStore {
         });
       }
 
-      // Batch Upsert (Pinecone recommends upserting in batches of 50-100 vectors)
-      if (vectorsToUpsert.length > 0) {
+      if (items.length > 0) {
+        const texts = items.map(item => item.text);
+        const embeddings = await this.getEmbeddingsBatch(texts, false);
+
+        const vectorsToUpsert = items.map((item, idx) => ({
+          id: item.id,
+          values: embeddings[idx],
+          metadata: item.metadata
+        }));
+
         const batchSize = 50;
         for (let i = 0; i < vectorsToUpsert.length; i += batchSize) {
           const batch = vectorsToUpsert.slice(i, i + batchSize);
-          await index.upsert(batch);
+          await index.upsert({ records: batch });
         }
+
+        console.log(`✅ Pinecone database successfully updated with ${vectorsToUpsert.length} vectors.`);
       }
 
       this.isBuilt = true;
       this.lastBuildTime = new Date();
-      console.log(`✅ Pinecone database successfully updated with ${vectorsToUpsert.length} vectors.`);
     } catch (error) {
       console.error("❌ Pinecone sync failed:", error.message || error);
     }
