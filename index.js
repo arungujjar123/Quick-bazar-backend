@@ -40,6 +40,23 @@ const activityRoutes = require("./routes/activity"); // User activity tracking r
 // ============ STEP 4: Express App Initialize Karo ============
 const app = express();
 
+// ============ SECURITY HEADERS ============
+// "X-Powered-By: Express" header hata do (attacker ko stack ka pata na chale)
+app.disable("x-powered-by");
+
+// Basic security headers (helmet jaisa kaam, bina extra dependency ke).
+// Yeh API sirf JSON deti hai, isliye CSP bilkul strict rakha hai.
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader(
+    "Content-Security-Policy",
+    "default-src 'none'; frame-ancestors 'none'",
+  );
+  next();
+});
+
 // ============ STEP 5: Middleware Setup Karo ============
 const corsOptions = {
   origin: true,
